@@ -4,37 +4,31 @@ from torch.utils.data import DataLoader, Dataset
 
 
 class MyDataset(Dataset):
-    def __init__(self, X, y):
-        self.X = X
-        self.y = y
+    def __init__(self, n, device, noise=0.05):
+        beacons = torch.tensor([[0., 0.], [10., 0.], [10., 10.], [0., 10.]], device=device)
+        self.y = torch.rand(n, 2, device=device) * 10
+        diff = self.y.unsqueeze(1) - beacons
+        self.x = torch.linalg.vector_norm(diff, dim=2)
+        self.x += torch.randn_like(self.x) * noise
 
     def __len__(self):
-        return len(self.X)
+        return len(self.x)
 
     def __getitem__(self, idx):
-        return self.X[idx], self.y[idx]
+        return self.x[idx], self.y[idx]
 
 
 device = torch.device(
     "cuda" if torch.cuda.is_available() else "cpu"
 )
-
-
 print(device)
 
 torch.manual_seed(42)
 
-X_train = torch.randn(10000, 2).to(device)
-y_train = 3 * X_train[:, 0] - 2 * X_train[:, 1] + 1
-y_train = y_train.unsqueeze(1)
 
-X_val = torch.randn(2000, 2).to(device)
-y_val = 3 * X_val[:, 0] - 2 * X_val[:, 1] + 1
-y_val = y_val.unsqueeze(1)
-
-
-
-dataset_train = MyDataset(X_train, y_train)
+dataset_train = MyDataset(50000, device)
+dataset_val = MyDataset(20000, device)
+dataset_test = MyDataset(10000, device)
 
 loader_train = DataLoader(
     dataset_train,
@@ -42,7 +36,6 @@ loader_train = DataLoader(
     shuffle=True
 )
 
-dataset_val = MyDataset(X_val, y_val)
 
 loader_val = DataLoader(
     dataset_val,
@@ -51,19 +44,24 @@ loader_val = DataLoader(
 )
 
 model = nn.Sequential(
-    nn.Linear(2, 16),
+    nn.Linear(4, 64),
     nn.ReLU(),
-    nn.Linear(16, 1)
+    nn.Linear(64,64),
+    nn.ReLU(),
+    nn.Linear(64, 2)
 )
 model = model.to(device)
 try:
     model.load_state_dict(
-        torch.load("best_model.pt", weights_only=True)
+        torch.load("best_model.pt", weights_only=True,
+        map_location=device)
     )
 except FileNotFoundError:
     print("FileNotFoundError, model will be filled by random weights")
+except RuntimeError as e:
+    print(f"Failed to load checkpoint: {e}")
 criterion = nn.MSELoss()
-optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
+optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
 best_val_loss = float("inf")
 break_counter = 0
 for epoch in range(1000):
@@ -72,23 +70,18 @@ for epoch in range(1000):
     model.train()
     for xb, yb in loader_train:
         optimizer.zero_grad()
-
         pred = model(xb)
         loss = criterion(pred, yb)
-
         loss.backward()
         optimizer.step()
         train_loss += loss.item() * xb.size(0)
-
     train_loss /= len(dataset_train)
-
     model.eval()
     with torch.inference_mode():
         for xb, yb in loader_val:
             pred = model(xb)
             loss = criterion(pred, yb)
             val_loss += loss.item() * xb.size(0)
-
     val_loss /= len(dataset_val)
     if val_loss < best_val_loss:
         torch.save(model.state_dict(), "best_model.pt")
@@ -98,16 +91,25 @@ for epoch in range(1000):
         break_counter +=1
         if break_counter == 20:
             break
-    if epoch % 10 == 0:
+    if epoch % 1 == 0:
         print(f"epoch {epoch} | train {train_loss} | val {val_loss}")
 
-test = torch.tensor([[2.0, 3.0]], device=device)
+loader_test = DataLoader(
+    dataset_test,
+    batch_size=320,
+    shuffle=False
+)
 model.load_state_dict(
-    torch.load("best_model.pt", weights_only=True)
+    torch.load("best_model.pt", weights_only=True,
+        map_location=device)
 )
 optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
 model.eval()
+test_loss = 0
 with torch.inference_mode():
-    prediction = model(test)
-
-print(prediction)
+    for xb, yb in loader_test:
+        pred = model(xb)
+        loss = criterion(pred, yb)
+        test_loss += loss.item() * xb.size(0)
+test_loss /= len(dataset_test)
+print(test_loss)
